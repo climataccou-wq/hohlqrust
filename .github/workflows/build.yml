@@ -14,12 +14,17 @@ on:
         default: ''
         type: string
       java_version:
-        description: 'Версия JDK (например, 21 или 25 под NeoForge 26.1.2)'
+        description: 'Версия JDK (для 26.x обычно 25)'
         required: false
-        default: '21'
+        default: '25'
+        type: string
+      neo_version_override:
+        description: 'Опционально: точная версия NeoForge (например, 26.1.0-beta.x или актуальный релиз)'
+        required: false
+        default: ''
         type: string
       gradle_task:
-        description: 'Задача Gradle (build, jar или compileJava)'
+        description: 'Задача Gradle (build или jar)'
         required: false
         default: 'build'
         type: string
@@ -71,8 +76,27 @@ jobs:
             fi
           fi
 
-          echo "Project root contents:"
-          ls -la work_src
+          echo "=== Detected NeoForge / Gradle version lines ==="
+          grep -rnE "(neo_version|neoForgeVersion|neoforge_version|minecraft_version|26\.1\.)" work_src/build.gradle work_src/gradle.properties work_src/src 2>/dev/null || true
+
+          # Убираем wildcard `26.1.2.+`, который ломает nfrt_artifact_manifest
+          for f in work_src/build.gradle work_src/gradle.properties; do
+            if [ -f "$f" ]; then
+              sed -i -E 's/26\.1\.2\.\+/26.1.2/g' "$f"
+            fi
+          done
+
+          # Если передан явный neo_version_override — подменяем его
+          if [ -n "${{ inputs.neo_version_override }}" ]; then
+            TARGET_NEO="${{ inputs.neo_version_override }}"
+            echo "Overriding NeoForge version to: $TARGET_NEO"
+            for f in work_src/build.gradle work_src/gradle.properties; do
+              if [ -f "$f" ]; then
+                sed -i -E "s/(neo_version_range|neo_version|neoForgeVersion|neoforge_version)\s*[:=]\s*['\"]?[^'\"[:space:]]+['\"]?/\1 = ${TARGET_NEO}/g" "$f"
+                sed -i -E "s/net\.neoforged:neoforge:[^'\"[:space:]]+/net.neoforged:neoforge:${TARGET_NEO}/g" "$f"
+              fi
+            done
+          fi
 
       - name: Set up JDK
         uses: actions/setup-java@v4
@@ -101,9 +125,9 @@ jobs:
 
           if [ "$EXIT_CODE" -ne 0 ]; then
             echo "=== FIRST ERRORS ==="
-            grep -nE "(FAILURE:|error:|Caused by:|Could not|No such file|Cannot resolve)" ../gradle-build.log | head -n 80 || true
-            echo "=== LAST 100 LINES ==="
-            tail -n 100 ../gradle-build.log || true
+            grep -nE "(FAILURE:|error:|Caused by:|Could not|FileNotFoundException|Cannot resolve)" ../gradle-build.log | head -n 80 || true
+            echo "=== LAST 80 LINES ==="
+            tail -n 80 ../gradle-build.log || true
             exit "$EXIT_CODE"
           fi
 
@@ -111,7 +135,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: neoforge-26.1.2-build-output
+          name: neoforge-mod-build-output
           path: |
             work_src/build/libs/*.jar
             !work_src/build/libs/*-sources.jar
