@@ -19,7 +19,7 @@ on:
         default: '21'
         type: string
       gradle_task:
-        description: 'Задача Gradle (build или jar)'
+        description: 'Задача Gradle (build, jar или compileJava)'
         required: false
         default: 'build'
         type: string
@@ -61,7 +61,6 @@ jobs:
           echo "Using ZIP: $ZIP_CANDIDATE"
           unzip -oq "$ZIP_CANDIDATE" -d work_src
 
-          # Поднимаем корень проекта, если внутри архива одна вложенная папка с Gradle-файлами
           mapfile -t TOP_ENTRIES < <(find work_src -mindepth 1 -maxdepth 1)
           if [ "${#TOP_ENTRIES[@]}" -eq 1 ] && [ -d "${TOP_ENTRIES[0]}" ]; then
             INNER="${TOP_ENTRIES[0]}"
@@ -97,15 +96,14 @@ jobs:
             GRADLE_BIN="gradle"
           fi
 
-          # --offline не ставим, но отключаем демона и поднимаем стектрейс
           "$GRADLE_BIN" ${{ inputs.gradle_task }} --no-daemon --stacktrace 2>&1 | tee ../gradle-build.log
           EXIT_CODE=${PIPESTATUS[0]}
 
           if [ "$EXIT_CODE" -ne 0 ]; then
             echo "=== FIRST ERRORS ==="
-            grep -nE "(FAILURE:|error:|Caused by:|Could not|No such file|Cannot resolve)" ../gradle-build.log | head -n 60 || true
-            echo "=== LAST 80 LINES ==="
-            tail -n 80 ../gradle-build.log || true
+            grep -nE "(FAILURE:|error:|Caused by:|Could not|No such file|Cannot resolve)" ../gradle-build.log | head -n 80 || true
+            echo "=== LAST 100 LINES ==="
+            tail -n 100 ../gradle-build.log || true
             exit "$EXIT_CODE"
           fi
 
