@@ -50,6 +50,7 @@ jobs:
                           continue
 
                       real = os.path.realpath(path)
+
                       if real in processed:
                           continue
 
@@ -71,15 +72,16 @@ jobs:
                                   os.path.join(destination, item.filename)
                               )
 
-                              if not target.startswith(
-                                  os.path.realpath(destination) + os.sep
-                              ) and target != os.path.realpath(destination):
+                              base = os.path.realpath(destination)
+
+                              if not target.startswith(base + os.sep) and target != base:
                                   raise RuntimeError("Unsafe archive path")
 
                               if item.is_dir():
                                   os.makedirs(target, exist_ok=True)
                               else:
                                   os.makedirs(os.path.dirname(target), exist_ok=True)
+
                                   if not os.path.exists(target):
                                       with archive.open(item) as src:
                                           with open(target, "wb") as dst:
@@ -89,13 +91,41 @@ jobs:
                   break
 
           print("All ZIP archives processed.")
-
           PY
 
-      - name: Build mod
+      - name: Find and build Gradle project
+        shell: bash
         run: |
-          if [ -f ./gradlew ]; then
-            chmod +x ./gradlew
+          PROJECT_FILE=$(find . \
+            -type f \
+            \( -name settings.gradle -o -name settings.gradle.kts \) \
+            -not -path './.git/*' \
+            -not -path '*/build/*' \
+            | sort | head -n 1)
+
+          if [ -z "$PROJECT_FILE" ]; then
+            PROJECT_FILE=$(find . \
+              -type f \
+              \( -name build.gradle -o -name build.gradle.kts \) \
+              -not -path './.git/*' \
+              -not -path '*/build/*' \
+              | sort | head -n 1)
+          fi
+
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "ERROR: Gradle project not found!"
+            find . -maxdepth 6 -type f
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$PROJECT_FILE")
+
+          echo "Found project: $PROJECT_DIR"
+
+          cd "$PROJECT_DIR"
+
+          if [ -f gradlew ]; then
+            chmod +x gradlew
             ./gradlew build
           else
             gradle build
@@ -105,5 +135,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: RustMenu-Mod
-          path: build/libs/*.jar
+          path: '**/build/libs/*.jar'
           if-no-files-found: error
