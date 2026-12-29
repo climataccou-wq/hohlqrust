@@ -4,22 +4,22 @@ on:
   workflow_dispatch:
     inputs:
       zip_path:
-        description: 'Путь к ZIP-архиву в репозитории (например, rustmenu-v4.zip или sources/*.zip)'
+        description: 'Путь к ZIP-архиву в репозитории (например, rustmenu-v4.zip)'
         required: false
         default: 'rustmenu-v4.zip'
         type: string
       zip_url:
-        description: 'Опционально: прямая ссылка на ZIP (если не лежит в репо)'
+        description: 'Опционально: прямая ссылка на ZIP'
         required: false
         default: ''
         type: string
       java_version:
-        description: 'Версия JDK (проверь под требования 26.1.2 NeoForge)'
+        description: 'Версия JDK (например, 21 или 25 под требования NeoForge 26.1.2)'
         required: false
         default: '21'
         type: string
       gradle_task:
-        description: 'Задача Gradle для сборки'
+        description: 'Задача Gradle (build или jar)'
         required: false
         default: 'build'
         type: string
@@ -39,7 +39,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf work_src
+          rm -rf work_src source_input.zip
           mkdir -p work_src
 
           ZIP_CANDIDATE=""
@@ -50,27 +50,29 @@ jobs:
           elif [ -n "${{ inputs.zip_path }}" ] && [ -f "${{ inputs.zip_path }}" ]; then
             ZIP_CANDIDATE="${{ inputs.zip_path }}"
           else
-            ZIP_CANDIDATE=$(find . -maxdepth 3 -type f -name "*.zip" ! -path "./.git/*" | head -n 1 || true)
+            ZIP_CANDIDATE=$(find . -maxdepth 3 -type f -name "*.zip" ! -path "./.git/*" ! -name "logs_*.zip" | head -n 1 || true)
           fi
 
           if [ -z "$ZIP_CANDIDATE" ]; then
-            echo "ZIP-архив не найден. Укажи zip_path, zip_url или положи .zip в репозиторий."
+            echo "ZIP-архив не найден."
             exit 1
           fi
 
           echo "Using ZIP: $ZIP_CANDIDATE"
-          unzip -q "$ZIP_CANDIDATE" -d work_src
+          unzip -oq "$ZIP_CANDIDATE" -d work_src
 
-          # Если внутри архива лежит одна вложенная папка с проектом — поднимаем её корень
-          ENTRY_COUNT=$(find work_src -mindepth 1 -maxdepth 1 | wc -l)
-          if [ "$ENTRY_COUNT" -eq 1 ]; then
-            SINGLE_DIR=$(find work_src -mindepth 1 -maxdepth 1 -type d | head -n 1 || true)
-            if [ -n "$SINGLE_DIR" ] && [ -f "$SINGLE_DIR/build.gradle" -o -f "$SINGLE_DIR/build.gradle.kts" ]; then
-              mv "$SINGLE_DIR"/* "$SINGLE_DIR"/.[!.]* work_src/ 2>/dev/null || true
-              rmdir "$SINGLE_DIR" 2>/dev/null || true
+          # Поднимаем корень проекта, если внутри архива одна папка с build.gradle / settings.gradle
+          mapfile -t TOP_ENTRIES < <(find work_src -mindepth 1 -maxdepth 1)
+          if [ "${#TOP_ENTRIES[@]}" -eq 1 ] && [ -d "${TOP_ENTRIES[0]}" ]; then
+            INNER="${TOP_ENTRIES[0]}"
+            if [ -f "$INNER/build.gradle" ] || [ -f "$INNER/build.gradle.kts" ] || [ -f "$INNER/settings.gradle" ]; then
+              shopt -s dotglob nullglob
+              mv "$INNER"/* work_src/
+              rmdir "$INNER" 2>/dev/null || true
             fi
           fi
 
+          echo "Project root contents:"
           ls -la work_src
 
       - name: Set up JDK
@@ -84,24 +86,36 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Build mod
+        id: gradle_build
         working-directory: work_src
         shell: bash
         run: |
-          set -euo pipefail
+          set -o pipefail
+          CMD=()
           if [ -f "./gradlew" ]; then
             chmod +x ./gradlew
-            ./gradlew ${{ inputs.gradle_task }} --no-daemon --stacktrace
+            CMD=(./gradlew)
           else
-            gradle ${{ inputs.gradle_task }} --no-daemon --stacktrace
+            CMD=(gradle)
           fi
 
-      - name: Upload built JARs
+          "${CMD[@]}" ${{ inputs.gradle_task }} --no-daemon --stacktrace --info 2>&1 | tee ../gradle-build.log
+          EXIT_CODE=${PIPESTATUS[0]}
+
+          if [ "$EXIT_CODE" -ne 0 ]; then
+            echo "=== LAST 120 LINES OF GRADLE LOG ==="
+            tail -n 120 ../gradle-build.log || true
+            exit "$EXIT_CODE"
+          fi
+
+      - name: Upload artifacts and logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: neoforge-26.1.2-mod-build
+          name: neoforge-26.1.2-build-output
           path: |
             work_src/build/libs/*.jar
             !work_src/build/libs/*-sources.jar
             !work_src/build/libs/*-javadoc.jar
+            gradle-build.log
           if-no-files-found: warn
